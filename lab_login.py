@@ -22,6 +22,7 @@ LOGIN_HTML = """<!DOCTYPE html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Login</title></head>
 <body>
 <h1>Iniciar sesión</h1>
+<p>Laboratorio de práctica: se registran la IP y el usuario de cada intento. No uses datos reales.</p>
 <form method="post" action="/login">
 <input type="hidden" name="csrf_token" value="{csrf_token}">
 <label>Usuario <input name="username" type="text" required></label>
@@ -65,6 +66,21 @@ app.add_middleware(
     https_only=False,
 )
 
+# Contador en memoria: se reinicia con el servidor
+attempts: dict[str, int] = {}
+
+
+def client_ip(request: Request) -> str:
+    # En Render la IP del visitante llega en X-Forwarded-For (se puede falsificar)
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:45]
+    return request.client.host
+
+
+def log_event(event: str) -> None:
+    print(f"[LAB] {event}", flush=True)
+
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
@@ -84,6 +100,7 @@ async def index():
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_form(request: Request):
+    log_event(f"visita ip={client_ip(request)!r}")
     token = request.session.get("csrf_token") or secrets.token_urlsafe(32)
     request.session["csrf_token"] = token
     return HTMLResponse(LOGIN_HTML.format(csrf_token=token))
@@ -96,13 +113,19 @@ async def login(
     password: str = Form(""),
     csrf_token: str = Form(""),
 ):
+    ip = client_ip(request)
     session_token = request.session.get("csrf_token", "")
     if not session_token or not safe_equal(csrf_token, session_token):
+        log_event(f"csrf_invalido ip={ip!r} usuario={username[:50]!r}")
         return PlainTextResponse("CSRF inválido", status_code=403)
 
+    attempts[ip] = attempts.get(ip, 0) + 1
     user_ok = safe_equal(username, VALID_USERNAME)
     password_ok = safe_equal(password, VALID_PASSWORD)
-    if not (user_ok and password_ok):
+    result = "correcto" if user_ok and password_ok else "fallido"
+    # La contraseña nunca se registra
+    log_event(f"login_{result} ip={ip!r} usuario={username[:50]!r} intento={attempts[ip]}")
+    if result == "fallido":
         return PlainTextResponse("Credenciales incorrectas", status_code=401)
 
     request.session.clear()
