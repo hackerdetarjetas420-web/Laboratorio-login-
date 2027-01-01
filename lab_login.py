@@ -7,9 +7,10 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
 
-SECRET_KEY = os.getenv("SECRET_KEY", "solo-para-pruebas-locales")
+# Sin variable de entorno se genera una clave nueva en cada arranque
+SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
 VALID_USERNAME = "crazyboss"
-VALID_PASSWORD = "123456"
+VALID_PASSWORD = "123456"  # débil a propósito: solo laboratorio
 MAX_ATTEMPTS = 5
 LOCK_SECONDS = 60
 
@@ -21,7 +22,7 @@ SECURITY_HEADERS = {
 
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="es">
-<head><meta charset="utf-8"><title>Login</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Login</title></head>
 <body>
 <h1>Iniciar sesión</h1>
 <form method="post" action="/login">
@@ -36,7 +37,10 @@ LOGIN_HTML = """<!DOCTYPE html>
 PANEL_HTML = """<!DOCTYPE html>
 <html lang="es">
 <head><meta charset="utf-8"><title>Panel</title></head>
-<body><h1>Bienvenido al panel</h1></body>
+<body>
+<h1>Bienvenido al panel</h1>
+<form method="post" action="/logout"><button type="submit">Cerrar sesión</button></form>
+</body>
 </html>"""
 
 SQL_DUMP = """-- Datos ficticios de laboratorio
@@ -79,21 +83,21 @@ def safe_equal(a: str, b: str) -> bool:
     return secrets.compare_digest(a.encode(), b.encode())
 
 
-def is_locked(username: str) -> bool:
-    until = locked_until.get(username)
+def is_locked(key: str) -> bool:
+    until = locked_until.get(key)
     if until is None:
         return False
     if time.monotonic() < until:
         return True
-    locked_until.pop(username, None)
-    failed_attempts.pop(username, None)
+    locked_until.pop(key, None)
+    failed_attempts.pop(key, None)
     return False
 
 
-def register_failure(username: str) -> None:
-    failed_attempts[username] = failed_attempts.get(username, 0) + 1
-    if failed_attempts[username] >= MAX_ATTEMPTS:
-        locked_until[username] = time.monotonic() + LOCK_SECONDS
+def register_failure(key: str) -> None:
+    failed_attempts[key] = failed_attempts.get(key, 0) + 1
+    if failed_attempts[key] >= MAX_ATTEMPTS:
+        locked_until[key] = time.monotonic() + LOCK_SECONDS
 
 
 @app.get("/")
@@ -103,7 +107,7 @@ async def index():
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_form(request: Request):
-    token = secrets.token_urlsafe(32)
+    token = request.session.get("csrf_token") or secrets.token_urlsafe(32)
     request.session["csrf_token"] = token
     return HTMLResponse(LOGIN_HTML.format(csrf_token=token))
 
@@ -119,19 +123,26 @@ async def login(
     if not session_token or not safe_equal(csrf_token, session_token):
         return PlainTextResponse("CSRF inválido", status_code=403)
 
-    if is_locked(username):
-        return PlainTextResponse("Too many attempts", status_code=429)
+    key = request.client.host  # bloqueo por IP
+    if is_locked(key):
+        return PlainTextResponse("Demasiados intentos", status_code=429)
 
     user_ok = safe_equal(username, VALID_USERNAME)
     password_ok = safe_equal(password, VALID_PASSWORD)
     if not (user_ok and password_ok):
-        register_failure(username)
-        return PlainTextResponse("Credenciales incorrectas", status_code=200)
+        register_failure(key)
+        return PlainTextResponse("Credenciales incorrectas", status_code=401)
 
-    failed_attempts.pop(username, None)
+    failed_attempts.pop(key, None)
     request.session.clear()
     request.session["authenticated"] = True
-    return RedirectResponse("/panel", status_code=302)
+    return RedirectResponse("/panel", status_code=303)
+
+
+@app.post("/logout")
+async def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
 
 
 @app.get("/panel", response_class=HTMLResponse)
@@ -143,6 +154,7 @@ async def panel(request: Request):
 
 @app.get("/sql_fake")
 async def sql_fake():
+    # Público a propósito: datos ficticios del ejercicio
     return Response(
         content=SQL_DUMP,
         media_type="application/sql",
@@ -151,4 +163,4 @@ async def sql_fake():
 
 
 if __name__ == "__main__":
-    uvicorn.run("lab_login:app", host="0.0.0.0", port=8001)
+    uvicorn.run(app, host="127.0.0.1", port=8001)
