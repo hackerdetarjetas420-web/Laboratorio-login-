@@ -17,29 +17,55 @@ SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 }
 
-LOGIN_HTML = """<!DOCTYPE html>
+# Los estilos van en /style.css porque la CSP bloquea los estilos en línea
+STYLE_CSS = """
+:root { color-scheme: light dark; --bg:#eef1f8; --card:#fff; --text:#141a2a; --muted:#5d667a; --line:#d5dae6; --accent:#4f46e5; --error:#c62828; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0d1017; --card:#171b26; --text:#eef0f6; --muted:#9aa3b8; --line:#2d3446; --accent:#6d66f0; --error:#ff8a80; }
+}
+* { box-sizing: border-box; }
+body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,sans-serif; }
+main { width:100%; max-width:380px; padding:32px 24px; background:var(--card); border:1px solid var(--line); border-radius:20px; box-shadow:0 12px 32px rgba(0,0,0,.12); }
+h1 { margin:0 0 8px; font-size:1.7rem; }
+p { margin:0 0 20px; color:var(--muted); line-height:1.45; font-size:.95rem; }
+label { display:block; margin-bottom:16px; font-weight:600; font-size:.9rem; }
+input { display:block; width:100%; margin-top:6px; padding:12px 14px; font-size:16px; color:var(--text); background:transparent; border:1px solid var(--line); border-radius:12px; }
+input:focus { outline:2px solid var(--accent); border-color:transparent; }
+button, .button { display:block; width:100%; margin-top:8px; padding:13px; font-size:1rem; font-weight:600; text-align:center; text-decoration:none; color:#fff; background:var(--accent); border:0; border-radius:12px; }
+.error { color:var(--error); }
+"""
+
+
+def page(title: str, body: str) -> str:
+    return f"""<!DOCTYPE html>
 <html lang="es">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Login</title></head>
-<body>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title><link rel="stylesheet" href="/style.css"></head>
+<body><main>{body}</main></body>
+</html>"""
+
+
+LOGIN_HTML = page("Login", """
 <h1>Iniciar sesión</h1>
 <p>Laboratorio de práctica: se registran la IP y el usuario de cada intento. No uses datos reales.</p>
 <form method="post" action="/login">
 <input type="hidden" name="csrf_token" value="{csrf_token}">
-<label>Usuario <input name="username" type="text" required></label>
+<label>Usuario <input name="username" type="text" autocapitalize="none" autocorrect="off" required></label>
 <label>Contraseña <input name="password" type="password" required></label>
 <button type="submit">Entrar</button>
 </form>
-</body>
-</html>"""
+""")
 
-PANEL_HTML = """<!DOCTYPE html>
-<html lang="es">
-<head><meta charset="utf-8"><title>Panel</title></head>
-<body>
+ERROR_HTML = page("Error", """
+<h1 class="error">No se pudo entrar</h1>
+<p>Credenciales incorrectas.</p>
+<a class="button" href="/login">Volver a intentar</a>
+""")
+
+PANEL_HTML = page("Panel", """
 <h1>Bienvenido al panel</h1>
+<p>Iniciaste sesión en el laboratorio.</p>
 <form method="post" action="/logout"><button type="submit">Cerrar sesión</button></form>
-</body>
-</html>"""
+""")
 
 SQL_DUMP = """-- Datos ficticios de laboratorio
 DROP TABLE IF EXISTS users;
@@ -98,6 +124,11 @@ async def index():
     return RedirectResponse("/login", status_code=302)
 
 
+@app.get("/style.css")
+async def style():
+    return Response(content=STYLE_CSS, media_type="text/css")
+
+
 @app.get("/login", response_class=HTMLResponse)
 async def login_form(request: Request):
     log_event(f"visita ip={client_ip(request)!r}")
@@ -126,7 +157,7 @@ async def login(
     # La contraseña nunca se registra
     log_event(f"login_{result} ip={ip!r} usuario={username[:50]!r} intento={attempts[ip]}")
     if result == "fallido":
-        return PlainTextResponse("Credenciales incorrectas", status_code=401)
+        return HTMLResponse(ERROR_HTML, status_code=401)
 
     request.session.clear()
     request.session["authenticated"] = True
