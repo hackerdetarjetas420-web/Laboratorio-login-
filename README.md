@@ -1,6 +1,6 @@
 # Laboratorio de login
 
-Login de práctica con FastAPI: CSRF, bloqueo por intentos y cabeceras de seguridad.
+Login de práctica con FastAPI: CSRF y cabeceras de seguridad. No limita los intentos de inicio de sesión.
 
 ```
 pip install -r requirements.txt

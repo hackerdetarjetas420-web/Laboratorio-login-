@@ -1,6 +1,5 @@
 import os
 import secrets
-import time
 
 import uvicorn
 from fastapi import FastAPI, Form, Request
@@ -11,8 +10,6 @@ from starlette.middleware.sessions import SessionMiddleware
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
 VALID_USERNAME = "crazyboss"
 VALID_PASSWORD = "123456"  # débil a propósito: solo laboratorio
-MAX_ATTEMPTS = 5
-LOCK_SECONDS = 60
 
 SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
@@ -68,9 +65,6 @@ app.add_middleware(
     https_only=False,
 )
 
-failed_attempts: dict[str, int] = {}
-locked_until: dict[str, float] = {}
-
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
@@ -81,23 +75,6 @@ async def security_headers(request: Request, call_next):
 
 def safe_equal(a: str, b: str) -> bool:
     return secrets.compare_digest(a.encode(), b.encode())
-
-
-def is_locked(key: str) -> bool:
-    until = locked_until.get(key)
-    if until is None:
-        return False
-    if time.monotonic() < until:
-        return True
-    locked_until.pop(key, None)
-    failed_attempts.pop(key, None)
-    return False
-
-
-def register_failure(key: str) -> None:
-    failed_attempts[key] = failed_attempts.get(key, 0) + 1
-    if failed_attempts[key] >= MAX_ATTEMPTS:
-        locked_until[key] = time.monotonic() + LOCK_SECONDS
 
 
 @app.get("/")
@@ -123,17 +100,11 @@ async def login(
     if not session_token or not safe_equal(csrf_token, session_token):
         return PlainTextResponse("CSRF inválido", status_code=403)
 
-    key = request.client.host  # bloqueo por IP
-    if is_locked(key):
-        return PlainTextResponse("Demasiados intentos", status_code=429)
-
     user_ok = safe_equal(username, VALID_USERNAME)
     password_ok = safe_equal(password, VALID_PASSWORD)
     if not (user_ok and password_ok):
-        register_failure(key)
         return PlainTextResponse("Credenciales incorrectas", status_code=401)
 
-    failed_attempts.pop(key, None)
     request.session.clear()
     request.session["authenticated"] = True
     return RedirectResponse("/panel", status_code=303)
