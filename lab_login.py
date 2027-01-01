@@ -14,15 +14,15 @@ from starlette.middleware.sessions import SessionMiddleware
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
 LOCAL_TIME = timezone(timedelta(hours=-5))  # hora de Cancún
 
-# Ruta de la base SQLite. DB_PATH debe apuntar al disco persistente montado
-# en Render (p. ej. /var/data/lab.db); sin disco, se usa un archivo local
-# que se pierde en cada redeploy.
-DB_PATH = os.getenv("DB_PATH", "/var/data/lab.db")
+# Ruta de la base SQLite. Por defecto, un archivo local. Para conservarlo en
+# Render, define DB_PATH en un disco persistente (p. ej. /var/data/lab.db).
+DB_PATH = os.getenv("DB_PATH", "lab.db")
 
 # 100 cuentas ficticias de práctica con contraseñas débiles a propósito,
 # igual que las "alumno1..9" originales del laboratorio. Sirven para
 # generar volumen de intentos en el panel, nunca datos reales.
 LAB_ACCOUNTS = [
+    ('crazyboss', '123456'),
     ('alumno1_estrella124', 'gato4606'),
     ('alumno2_rio238', 'qwerty'),
     ('alumno3_lago114', 'cometa9035'),
@@ -154,19 +154,18 @@ def get_db() -> sqlite3.Connection:
 
 
 def ensure_admin_seeded() -> None:
-    # Crea el usuario admin la primera vez que arranca, a partir de
-    # ADMIN_USER / ADMIN_PASSWORD (o valores por defecto de prueba).
+    # Crea o actualiza las cuentas en cada arranque
     admin_user = os.getenv("ADMIN_USER", "admin")
     admin_password = os.getenv("ADMIN_PASSWORD", "changeme123")
     with get_db() as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO admin_users (username, password_hash) VALUES (?, ?)",
-            (admin_user, hash_password(admin_password)),
-        )
-        # INSERT OR IGNORE: si ya existen de un arranque anterior, no se tocan
+        # Primero las de práctica y al final la de admin, para que mande admin
         conn.executemany(
-            "INSERT OR IGNORE INTO admin_users (username, password_hash) VALUES (?, ?)",
+            "INSERT OR REPLACE INTO admin_users (username, password_hash) VALUES (?, ?)",
             [(u, hash_password(p)) for u, p in LAB_ACCOUNTS],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO admin_users (username, password_hash) VALUES (?, ?)",
+            (admin_user, hash_password(admin_password)),
         )
         conn.commit()
 
