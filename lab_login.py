@@ -1,7 +1,8 @@
+import hashlib
 import html
 import os
 import secrets
-from collections import deque
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import uvicorn
@@ -11,13 +12,79 @@ from starlette.middleware.sessions import SessionMiddleware
 
 # Sin variable de entorno se genera una clave nueva en cada arranque
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
-# Usuario único de administración del panel. Cambia estos valores con las
-# variables de entorno ADMIN_USER / ADMIN_PASSWORD en Render; si no se
-# definen, se usan estos valores por defecto (solo para pruebas locales).
-USERS = {
-    os.getenv("ADMIN_USER", "admin"): os.getenv("ADMIN_PASSWORD", "changeme123"),
-}
 LOCAL_TIME = timezone(timedelta(hours=-5))  # hora de Cancún
+
+# Ruta de la base SQLite. DB_PATH debe apuntar al disco persistente montado
+# en Render (p. ej. /var/data/lab.db); sin disco, se usa un archivo local
+# que se pierde en cada redeploy.
+DB_PATH = os.getenv("DB_PATH", "/var/data/lab.db")
+
+
+def hash_password(password: str) -> str:
+    # sha256 con sal fija del proceso: suficiente para este laboratorio,
+    # no para credenciales reales de producción.
+    return hashlib.sha256((SECRET_KEY + password).encode()).hexdigest()
+
+
+def get_db() -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS admin_users (
+            username TEXT PRIMARY KEY,
+            password_hash TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS attempts_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            ip TEXT NOT NULL,
+            username TEXT NOT NULL,
+            result TEXT NOT NULL
+        )"""
+    )
+    return conn
+
+
+def ensure_admin_seeded() -> None:
+    # Crea el usuario admin la primera vez que arranca, a partir de
+    # ADMIN_USER / ADMIN_PASSWORD (o valores por defecto de prueba).
+    admin_user = os.getenv("ADMIN_USER", "admin")
+    admin_password = os.getenv("ADMIN_PASSWORD", "changeme123")
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO admin_users (username, password_hash) VALUES (?, ?)",
+            (admin_user, hash_password(admin_password)),
+        )
+        conn.commit()
+
+
+def get_password_hash(username: str) -> str | None:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT password_hash FROM admin_users WHERE username = ?", (username,)
+        ).fetchone()
+        return row[0] if row else None
+
+
+def log_attempt(ip: str, username: str, result: str) -> None:
+    when = datetime.now(LOCAL_TIME).strftime("%d/%m %H:%M:%S")
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO attempts_log (ts, ip, username, result) VALUES (?, ?, ?, ?)",
+            (when, ip, username, result),
+        )
+        conn.commit()
+
+
+def recent_attempts(limit: int = 50) -> list[tuple[str, str, str, str]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT ts, ip, username, result FROM attempts_log ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return rows
 
 SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
@@ -97,10 +164,7 @@ app.add_middleware(
     same_site="lax",
     https_only=False,
 )
-
-# En memoria: se borran al reiniciar el servidor
-attempts: dict[str, int] = {}
-history: deque[tuple[str, str, str, str]] = deque(maxlen=50)
+ensure_admin_seeded()
 
 
 def client_ip(request: Request) -> str:
@@ -120,7 +184,7 @@ def panel_html() -> str:
     rows = "".join(
         f"<li><strong>{html.escape(user)}</strong>: {result}"
         f"<span>{when} · IP {html.escape(ip)}</span></li>"
-        for when, ip, user, result in reversed(history)
+        for when, ip, user, result in recent_attempts()
     )
     return page("Panel", f"""
 <h1>Bienvenido al panel</h1>
@@ -172,14 +236,12 @@ async def login(
         log_event(f"csrf_invalido ip={ip!r} usuario={username[:50]!r}")
         return PlainTextResponse("CSRF inválido", status_code=403)
 
-    attempts[ip] = attempts.get(ip, 0) + 1
-    expected = USERS.get(username)
-    password_ok = safe_equal(password, expected or "")
-    result = "correcto" if expected is not None and password_ok else "fallido"
+    expected_hash = get_password_hash(username)
+    password_ok = safe_equal(hash_password(password), expected_hash or "")
+    result = "correcto" if expected_hash is not None and password_ok else "fallido"
     # La contraseña nunca se registra
-    log_event(f"login_{result} ip={ip!r} usuario={username[:50]!r} intento={attempts[ip]}")
-    when = datetime.now(LOCAL_TIME).strftime("%d/%m %H:%M:%S")
-    history.append((when, ip, username[:50], result))
+    log_event(f"login_{result} ip={ip!r} usuario={username[:50]!r}")
+    log_attempt(ip, username[:50], result)
     if result == "fallido":
         return HTMLResponse(ERROR_HTML, status_code=401)
 
