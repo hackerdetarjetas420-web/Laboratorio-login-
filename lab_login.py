@@ -11,18 +11,11 @@ from starlette.middleware.sessions import SessionMiddleware
 
 # Sin variable de entorno se genera una clave nueva en cada arranque
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
-# Cuentas ficticias con contraseñas débiles a propósito: solo laboratorio
+# Usuario único de administración del panel. Cambia estos valores con las
+# variables de entorno ADMIN_USER / ADMIN_PASSWORD en Render; si no se
+# definen, se usan estos valores por defecto (solo para pruebas locales).
 USERS = {
-    "crazyboss": "123456",
-    "alumno1": "gato123",
-    "alumno2": "perro456",
-    "alumno3": "luna789",
-    "alumno4": "sol2027",
-    "alumno5": "taco321",
-    "alumno6": "playa654",
-    "alumno7": "nube987",
-    "alumno8": "rio1234",
-    "alumno9": "mango555",
+    os.getenv("ADMIN_USER", "admin"): os.getenv("ADMIN_PASSWORD", "changeme123"),
 }
 LOCAL_TIME = timezone(timedelta(hours=-5))  # hora de Cancún
 
@@ -118,12 +111,6 @@ def client_ip(request: Request) -> str:
     return request.client.host
 
 
-def mask_ip(ip: str) -> str:
-    # El panel es casi público: solo muestra el inicio de la IP
-    sep = ":" if ":" in ip else "."
-    return sep.join(ip.split(sep)[:2]) + sep + "…"
-
-
 def log_event(event: str) -> None:
     print(f"[LAB] {event}", flush=True)
 
@@ -192,7 +179,7 @@ async def login(
     # La contraseña nunca se registra
     log_event(f"login_{result} ip={ip!r} usuario={username[:50]!r} intento={attempts[ip]}")
     when = datetime.now(LOCAL_TIME).strftime("%d/%m %H:%M:%S")
-    history.append((when, mask_ip(ip), username[:50], result))
+    history.append((when, ip, username[:50], result))
     if result == "fallido":
         return HTMLResponse(ERROR_HTML, status_code=401)
 
