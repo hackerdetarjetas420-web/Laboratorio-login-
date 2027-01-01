@@ -11,8 +11,19 @@ from starlette.middleware.sessions import SessionMiddleware
 
 # Sin variable de entorno se genera una clave nueva en cada arranque
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
-VALID_USERNAME = "crazyboss"
-VALID_PASSWORD = "123456"  # débil a propósito: solo laboratorio
+# Cuentas ficticias con contraseñas débiles a propósito: solo laboratorio
+USERS = {
+    "crazyboss": "123456",
+    "alumno1": "gato123",
+    "alumno2": "perro456",
+    "alumno3": "luna789",
+    "alumno4": "sol2027",
+    "alumno5": "taco321",
+    "alumno6": "playa654",
+    "alumno7": "nube987",
+    "alumno8": "rio1234",
+    "alumno9": "mango555",
+}
 LOCAL_TIME = timezone(timedelta(hours=-5))  # hora de Cancún
 
 SECURITY_HEADERS = {
@@ -175,9 +186,9 @@ async def login(
         return PlainTextResponse("CSRF inválido", status_code=403)
 
     attempts[ip] = attempts.get(ip, 0) + 1
-    user_ok = safe_equal(username, VALID_USERNAME)
-    password_ok = safe_equal(password, VALID_PASSWORD)
-    result = "correcto" if user_ok and password_ok else "fallido"
+    expected = USERS.get(username)
+    password_ok = safe_equal(password, expected or "")
+    result = "correcto" if expected is not None and password_ok else "fallido"
     # La contraseña nunca se registra
     log_event(f"login_{result} ip={ip!r} usuario={username[:50]!r} intento={attempts[ip]}")
     when = datetime.now(LOCAL_TIME).strftime("%d/%m %H:%M:%S")
