@@ -1,5 +1,8 @@
+import html
 import os
 import secrets
+from collections import deque
+from datetime import datetime, timedelta, timezone
 
 import uvicorn
 from fastapi import FastAPI, Form, Request
@@ -10,6 +13,7 @@ from starlette.middleware.sessions import SessionMiddleware
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
 VALID_USERNAME = "crazyboss"
 VALID_PASSWORD = "123456"  # débil a propósito: solo laboratorio
+LOCAL_TIME = timezone(timedelta(hours=-5))  # hora de Cancún
 
 SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
@@ -27,12 +31,16 @@ STYLE_CSS = """
 body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,sans-serif; }
 main { width:100%; max-width:380px; padding:32px 24px; background:var(--card); border:1px solid var(--line); border-radius:20px; box-shadow:0 12px 32px rgba(0,0,0,.12); }
 h1 { margin:0 0 8px; font-size:1.7rem; }
+h2 { margin:24px 0 8px; font-size:1.1rem; }
 p { margin:0 0 20px; color:var(--muted); line-height:1.45; font-size:.95rem; }
 label { display:block; margin-bottom:16px; font-weight:600; font-size:.9rem; }
 input { display:block; width:100%; margin-top:6px; padding:12px 14px; font-size:16px; color:var(--text); background:transparent; border:1px solid var(--line); border-radius:12px; }
 input:focus { outline:2px solid var(--accent); border-color:transparent; }
 button, .button { display:block; width:100%; margin-top:8px; padding:13px; font-size:1rem; font-weight:600; text-align:center; text-decoration:none; color:#fff; background:var(--accent); border:0; border-radius:12px; }
 .error { color:var(--error); }
+ul { list-style:none; margin:0 0 20px; padding:0; max-height:45vh; overflow-y:auto; }
+li { padding:10px 0; border-bottom:1px solid var(--line); font-size:.9rem; overflow-wrap:anywhere; }
+li span { display:block; color:var(--muted); font-size:.8rem; }
 """
 
 
@@ -46,7 +54,7 @@ def page(title: str, body: str) -> str:
 
 LOGIN_HTML = page("Login", """
 <h1>Iniciar sesión</h1>
-<p>Laboratorio de práctica: se registran la IP y el usuario de cada intento. No uses datos reales.</p>
+<p>Laboratorio de práctica: se registran la IP y el usuario de cada intento, y quien entre al panel puede verlos. No uses datos reales.</p>
 <form method="post" action="/login">
 <input type="hidden" name="csrf_token" value="{csrf_token}">
 <label>Usuario <input name="username" type="text" autocapitalize="none" autocorrect="off" required></label>
@@ -59,12 +67,6 @@ ERROR_HTML = page("Error", """
 <h1 class="error">No se pudo entrar</h1>
 <p>Credenciales incorrectas.</p>
 <a class="button" href="/login">Volver a intentar</a>
-""")
-
-PANEL_HTML = page("Panel", """
-<h1>Bienvenido al panel</h1>
-<p>Iniciaste sesión en el laboratorio.</p>
-<form method="post" action="/logout"><button type="submit">Cerrar sesión</button></form>
 """)
 
 SQL_DUMP = """-- Datos ficticios de laboratorio
@@ -92,8 +94,9 @@ app.add_middleware(
     https_only=False,
 )
 
-# Contador en memoria: se reinicia con el servidor
+# En memoria: se borran al reiniciar el servidor
 attempts: dict[str, int] = {}
+history: deque[tuple[str, str, str, str]] = deque(maxlen=50)
 
 
 def client_ip(request: Request) -> str:
@@ -104,8 +107,29 @@ def client_ip(request: Request) -> str:
     return request.client.host
 
 
+def mask_ip(ip: str) -> str:
+    # El panel es casi público: solo muestra el inicio de la IP
+    sep = ":" if ":" in ip else "."
+    return sep.join(ip.split(sep)[:2]) + sep + "…"
+
+
 def log_event(event: str) -> None:
     print(f"[LAB] {event}", flush=True)
+
+
+def panel_html() -> str:
+    # html.escape evita que un usuario escrito en el login inyecte código
+    rows = "".join(
+        f"<li><strong>{html.escape(user)}</strong>: {result}"
+        f"<span>{when} · IP {html.escape(ip)}</span></li>"
+        for when, ip, user, result in reversed(history)
+    )
+    return page("Panel", f"""
+<h1>Bienvenido al panel</h1>
+<h2>Últimos intentos</h2>
+<ul>{rows or "<li>Sin intentos todavía</li>"}</ul>
+<form method="post" action="/logout"><button type="submit">Cerrar sesión</button></form>
+""")
 
 
 @app.middleware("http")
@@ -156,6 +180,8 @@ async def login(
     result = "correcto" if user_ok and password_ok else "fallido"
     # La contraseña nunca se registra
     log_event(f"login_{result} ip={ip!r} usuario={username[:50]!r} intento={attempts[ip]}")
+    when = datetime.now(LOCAL_TIME).strftime("%d/%m %H:%M:%S")
+    history.append((when, mask_ip(ip), username[:50], result))
     if result == "fallido":
         return HTMLResponse(ERROR_HTML, status_code=401)
 
@@ -174,7 +200,7 @@ async def logout(request: Request):
 async def panel(request: Request):
     if not request.session.get("authenticated"):
         return RedirectResponse("/login", status_code=302)
-    return HTMLResponse(PANEL_HTML)
+    return HTMLResponse(panel_html())
 
 
 @app.get("/sql_fake")
